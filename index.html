@@ -121,7 +121,7 @@ button.small{padding:5px 10px;font-size:13px}
   </div>
 </div>
 
-<script src="mqtt.min.js"></script>
+<script src="mqtt.min.js?v=5"></script>
 <script>
 (() => {
 'use strict';
@@ -269,13 +269,13 @@ function renderHeader(){
   $('hdr').innerHTML = h;
 }
 function renderHome(){
-  const online = typeof mqtt !== 'undefined' && navigator.onLine !== false;
+  const online = true; // on ne bloque jamais : le clic vérifie et explique si ça échoue
   const code = (location.hash||'').slice(1).toLowerCase();
   let h = '<h2>Nouvelle expédition</h2>';
   h += '<div><label class="label" for="nick">Ton nom de grimpeur</label><div class="row" style="margin-top:6px"><input type="text" id="nick" maxlength="16" autocomplete="nickname" placeholder="Ex. Simon" value="'+esc(S.nick)+'"></div></div>';
   h += '<div class="row"><button class="primary" id="create"'+(online?'':' disabled')+'>Créer une partie en ligne</button></div>';
   h += '<div><label class="label" for="code">Rejoindre avec un code</label><div class="row" style="margin-top:6px"><input type="text" id="code" maxlength="4" placeholder="ABCD" style="font-family:var(--mono);text-transform:uppercase;letter-spacing:.2em" value="'+esc(/^[a-z0-9]{4}$/.test(code)?code.toUpperCase():'')+'"><button id="join"'+(online?'':' disabled')+'>Rejoindre</button></div></div>';
-  if (!online) h += '<p class="note">Pas de connexion Internet : tu peux jouer à plusieurs sur cet appareil.</p>';
+  if (S.busy) h += '<p class="note">'+esc(S.busy)+'</p>';
   h += '<div class="row"><button id="local">Jouer à plusieurs sur cet appareil</button></div>';
   if (S.err) h += '<p class="warn">'+esc(S.err)+'</p>';
   h += '<div><div class="label">Règles</div><ol class="rules" style="margin-top:8px">'+
@@ -284,10 +284,11 @@ function renderHome(){
     '<li>Relance autant que tu veux. Si aucune paire ne peut avancer, tu dévisses : tout le gain du tour est perdu.</li>'+
     '<li>Arrête-toi pour installer ton camp : ta progression est gardée. Atteins le sommet d’une voie pour y planter ton drapeau, elle est fermée aux autres.</li>'+
     '<li>Le premier à planter 3 drapeaux gagne.</li></ol></div>';
+  h += '<p class="note" style="font-size:12px">Version 5</p>';
   $('panel').innerHTML = h;
   $('nick').addEventListener('input', e => { S.nick = e.target.value; store.set('cordee:nick', S.nick.trim()); });
-  $('create').onclick = () => { if (!needNick()) return; createOnline(); };
-  $('join').onclick = () => { if (!needNick()) return; const c = $('code').value.trim().toLowerCase(); if (!/^[a-z0-9]{4}$/.test(c)){ S.err='Le code fait 4 caractères.'; render(); return; } joinOnline(c); };
+  $('create').onclick = async () => { if (!needNick()) return; if (await ensureMqtt()) createOnline(); };
+  $('join').onclick = async () => { if (!needNick()) return; const c = $('code').value.trim().toLowerCase(); if (!/^[a-z0-9]{4}$/.test(c)){ S.err='Le code fait 4 caractères.'; render(); return; } if (await ensureMqtt()) joinOnline(c); };
   $('code').addEventListener('keydown', e => { if (e.key==='Enter') $('join').click(); });
   $('local').onclick = () => { S.mode='local'; S.st=newState(); S.err=''; render(); };
 }
@@ -604,7 +605,21 @@ function leave(){
 render();
 {
   const code = (location.hash||'').slice(1).toLowerCase();
-  if (typeof mqtt !== 'undefined' && /^[a-z0-9]{4}$/.test(code) && S.nick) joinOnline(code);
+  if (/^[a-z0-9]{4}$/.test(code) && S.nick) ensureMqtt().then(ok => { if (ok && S.mode==='home') joinOnline(code); });
+}
+// Charge la bibliothèque du relais si elle manque (cache périmé, réseau capricieux) : copie locale, puis CDN.
+function loadScript(src){ return new Promise(res => { const el=document.createElement('script'); el.src=src; el.onload=()=>res(true); el.onerror=()=>res(false); document.head.appendChild(el); setTimeout(()=>res(false), 12000); }); }
+async function ensureMqtt(){
+  if (typeof mqtt !== 'undefined') return true;
+  S.busy = 'Chargement du module en ligne…'; S.err=''; render();
+  const srcs = ['mqtt.min.js?v=5&r='+Date.now(), 'https://unpkg.com/mqtt@5.16.1/dist/mqtt.min.js', 'https://cdn.jsdelivr.net/npm/mqtt@5.16.1/dist/mqtt.min.js'];
+  for (const src of srcs){ if (await loadScript(src) && typeof mqtt !== 'undefined') break; }
+  S.busy = '';
+  if (typeof mqtt === 'undefined'){
+    S.err = navigator.onLine===false ? 'Ton téléphone semble hors ligne. Vérifie le wifi ou les données mobiles, puis réessaie.' : 'Impossible de charger le module en ligne. Ferme complètement l’onglet, rouvre le jeu et réessaie.';
+    render(); return false;
+  }
+  render(); return true;
 }
 function joinOnline(code){ destroyNet(); enterRoom(code); useBroker(0); }
 
@@ -620,7 +635,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('pageshow', () => setTimeout(revive, 300));
 window.addEventListener('online', () => { if (S.mode==='home') render(); else setTimeout(revive, 500); });
 window.addEventListener('offline', () => { if (S.mode==='home') render(); });
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}).then(r => r.update()).catch(()=>{});
 })();
 </script>
 </body>
