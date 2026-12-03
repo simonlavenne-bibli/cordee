@@ -298,12 +298,15 @@ function renderGame(){
   const panel = $('panel');
   if (!st){
     let h = '<h2>Salle '+esc(S.code.toUpperCase())+'</h2>';
-    if (!S.waitedHost) h += '<p class="note">Recherche de la partie…</p>';
+    if (!S.connected) h += '<p class="status">Connexion au service de mise en relation…</p>';
+    else if (!S.waitedHost) h += '<p class="status">Connexion à la partie…</p>';
     else {
-      h += '<p>Personne n’héberge encore une partie avec ce code.</p>';
-      h += '<div class="row"><button class="primary" id="hostnew">Ouvrir la partie '+esc(S.code.toUpperCase())+'</button></div>';
-      if (S.lastSt) h += '<div class="row"><button id="takeover">Reprendre la partie en cours</button></div>';
+      h += '<p class="status">La partie '+esc(S.code.toUpperCase())+' ne répond pas encore.</p>';
+      h += '<p class="note">La personne qui t’a invité doit avoir Cordée ouvert <b>à l’écran</b>. Sur téléphone, le jeu s’endort quand on passe sur WhatsApp : demande-lui de revenir sur Cordée. Nouvelle tentative automatique toutes les 3 secondes'+(S.tries?' (essai '+S.tries+')':'')+'.</p>';
+      if (S.lastSt) h += '<div class="row"><button id="takeover">Reprendre la partie en cours comme hôte</button></div>';
+      h += '<details><summary class="note">Ce code n’est pas encore utilisé ?</summary><div class="row" style="margin-top:8px"><button id="hostnew">Ouvrir moi-même la partie '+esc(S.code.toUpperCase())+'</button></div></details>';
     }
+    if (S.err) h += '<p class="warn">'+esc(S.err)+'</p>';
     panel.innerHTML = h;
     if ($('hostnew')) $('hostnew').onclick = () => startHost(S.code, newState(), false);
     if ($('takeover')) $('takeover').onclick = () => startHost(S.code, clone(S.lastSt), false);
@@ -334,6 +337,7 @@ function renderGame(){
       h += '<p class="note">Envoie le lien d’invitation (bouton en haut) ou le code <b style="font-family:var(--mono);letter-spacing:.15em">'+esc(S.code.toUpperCase())+'</b> à tes amis : ils ouvrent le jeu, entrent leur nom et ce code. Jusqu’à '+MAXP+' joueurs.</p>';
       if (meIdx<0 && !S.host) h += '<p class="note">Connexion à la partie…</p>';
     }
+    if (S.host) h += '<p class="note">'+(S.connected?'✓ Salle ouverte. ':'Salle en cours d’ouverture… ')+'Garde Cordée ouvert à l’écran pendant que tes amis arrivent. Si tu passes sur WhatsApp pour envoyer le lien, reviens ensuite ici : la salle se reconnecte toute seule.</p>';
     if (S.host || S.mode==='local') h += '<div class="row"><button class="primary" id="start"'+(st.pl.length<1?' disabled':'')+'>Lancer la partie</button></div>';
     else h += '<p class="status">En attente du lancement par l’hôte.</p>';
   } else if (st.ph==='play'){
@@ -365,6 +369,9 @@ function renderGame(){
     if (S.host || S.mode==='local') h += '<div class="row"><button class="primary" id="again">Rejouer avec la même cordée</button></div>';
   }
   if (st.lg.length) h += '<div><div class="label">Carnet de course</div><ul class="log" style="margin-top:6px">'+st.lg.map(m=>'<li>'+esc(m)+'</li>').join('')+'</ul></div>';
+  if (S.mode==='online' && S.host && !S.connected) h += '<p class="warn">Salle hors ligne, reconnexion en cours… Garde Cordée ouvert à l’écran.</p>';
+  if (S.mode==='online' && !S.host && S.hostGone && !S.lastSt) h += '<p class="warn">Connexion avec l’hôte perdue, nouvelle tentative…</p>';
+  if (S.err && S.mode==='online') h += '<p class="warn">'+esc(S.err)+'</p>';
   if (S.mode==='online' && !S.host && S.hostGone && S.lastSt) h += '<p class="warn">L’hôte a quitté la partie.</p><div class="row"><button id="takeover2">Reprendre la partie comme hôte</button></div>';
   panel.innerHTML = h;
 
@@ -423,7 +430,11 @@ function doAct(a, o){
 // ---------- online : pair-à-pair avec PeerJS ----------
 // Le créateur de la partie est l'hôte : il détient l'état et le diffuse.
 // Les autres envoient leurs actions à l'hôte, qui les vérifie et les applique.
-const PEER_OPTS = window.CORDEE_PEER_OPTS || { debug: 0 };
+const PEER_OPTS = window.CORDEE_PEER_OPTS || { debug: 0, config: { iceServers: [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
+] } };
 const NET = { peer:null, conns:new Map(), hostConn:null, retry:null };
 const hostId = code => 'cordee-jeu-'+code;
 S.myPid = Math.random().toString(36).slice(2,12);
@@ -443,18 +454,18 @@ function destroyNet(){
 function setHash(code){ try{ history.replaceState(null,'', code ? '#'+code : location.pathname+location.search); }catch(e){} }
 function enterRoom(code){
   S.mode='online'; S.code=code; S.host=false; S.st=null; S.waitedHost=false; S.hostGone=false; S.online=[]; S.connected=false; S.err='';
-  S.myPeer = S.myPid; S.hostPeer=null; NET.lastHost = 0; NET.lastSig = null;
+  S.myPeer = S.myPid; S.hostPeer=null; NET.lastHost = 0; NET.lastSig = null; S.tries = 0;
   S.lastSt = (store.get('cordee:game:'+code)||{}).st || null;
   setHash(code);
 }
 function createOnline(){ startHost(randCode(), newState(), true); }
 
-function startHost(code, st, fresh){
+function startHost(code, st, fresh, keep){
   destroyNet(); enterRoom(code);
   let peer;
   try{ peer = new Peer(hostId(code), PEER_OPTS); }catch(e){ S.err='Le jeu en ligne ne démarre pas sur ce navigateur.'; render(); return; }
   NET.peer = peer; render();
-  peer.on('open', () => { S.connected = true; becomeHost(st); });
+  peer.on('open', () => { S.connected = true; S.err=''; S.keepTries=0; if (S.host && S.st){ broadcast(); render(); return; } becomeHost(st); });
   peer.on('connection', conn => {
     conn.on('data', d => onHostData(conn, d));
     conn.on('close', () => {
@@ -473,10 +484,14 @@ function startHost(code, st, fresh){
     if (NET.peer !== peer) return;
     if (err.type==='unavailable-id'){
       if (fresh){ startHost(randCode(), newState(), true); return; }
+      // L'ancienne connexion de l'hôte n'est pas encore libérée : on réessaie un moment avant d'abandonner.
+      if (keep && (S.keepTries=(S.keepTries||0)+1) <= 10){ S.err='Réouverture de la salle…'; render(); setTimeout(()=>startHost(code, st, false, true), 3000); return; }
+      S.keepTries = 0;
       setTimeout(()=>joinOnline(code), 1000); return;
     }
     if (err.type==='peer-unavailable') return;
-    S.connected=false; S.err='Connexion difficile ('+err.type+'). Vérifie ta connexion Internet.'; render();
+    S.connected=false; S.err='Connexion difficile ('+err.type+'). Nouvelle tentative…'; render();
+    setTimeout(revive, 2500);
   });
 }
 function becomeHost(st){
@@ -511,12 +526,13 @@ function joinOnline(code){
   let peer;
   try{ peer = new Peer(PEER_OPTS); }catch(e){ S.err='Le jeu en ligne ne démarre pas sur ce navigateur.'; render(); return; }
   NET.peer = peer; render();
-  peer.on('open', () => { S.connected = true; connectHost(); });
+  peer.on('open', () => { S.connected = true; S.err=''; render(); connectHost(); });
   peer.on('disconnected', () => { S.connected=false; render(); setTimeout(()=>{ try{ if (NET.peer===peer && !peer.destroyed) peer.reconnect(); }catch(e){} }, 1500); });
   peer.on('error', err => {
     if (NET.peer !== peer) return;
     if (err.type==='peer-unavailable'){ hostMissing(); return; }
-    S.err='Connexion difficile ('+err.type+'). Vérifie ta connexion Internet.'; render();
+    S.connected=false; S.err='Connexion difficile ('+err.type+'). Nouvelle tentative…'; render();
+    setTimeout(revive, 2500);
   });
 }
 function hostMissing(){
@@ -530,9 +546,15 @@ function connectHost(){
   if (!NET.peer || S.host || S.mode!=='online') return;
   if (NET.hostConn){ try{ NET.hostConn.close(); }catch(e){} }
   const conn = NET.peer.connect(hostId(S.code), {reliable:true});
-  NET.hostConn = conn;
+  NET.hostConn = conn; S.tries = (S.tries||0) + 1;
+  try{
+    const pc = conn.peerConnection;
+    if (pc) pc.addEventListener('iceconnectionstatechange', () => {
+      if (pc.iceConnectionState==='failed' && NET.hostConn===conn){ S.err='La connexion directe avec l’hôte a échoué (réseaux incompatibles). Essayez tous les deux sur le même wifi, ou l’un en wifi et l’autre en 4G/5G.'; render(); }
+    });
+  }catch(e){}
   const timer = setTimeout(()=>{ if (!conn.open && NET.hostConn===conn) hostMissing(); }, 9000);
-  conn.on('open', () => { clearTimeout(timer); S.hostGone=false; S.err=''; conn.send({t:'hello', pid:S.myPid, nick:S.nick}); });
+  conn.on('open', () => { clearTimeout(timer); S.hostGone=false; S.err=''; S.tries=0; conn.send({t:'hello', pid:S.myPid, nick:S.nick}); });
   conn.on('data', d => {
     if (NET.hostConn!==conn || !d || d.t!=='state' || !d.st || !Array.isArray(d.st.pl)) return;
     NET.lastHost = Date.now(); if (S.hostGone){ S.hostGone = false; }
@@ -579,7 +601,24 @@ render();
   const code = (location.hash||'').slice(1).toLowerCase();
   if (typeof Peer !== 'undefined' && /^[a-z0-9]{4}$/.test(code) && S.nick) joinOnline(code);
 }
-window.addEventListener('online', () => { if (S.mode==='home') render(); });
+// Réveil : un téléphone met le jeu en pause quand on change d'appli ; on rétablit la salle au retour.
+function revive(){
+  if (S.mode!=='online' || !S.code) return;
+  const peer = NET.peer;
+  if (S.host){
+    if (!peer || peer.destroyed){ const st = S.st; NET.peer=null; startHostKeep(st); return; }
+    if (peer.disconnected){ try{ peer.reconnect(); }catch(e){} }
+    broadcast();
+  } else {
+    if (!peer || peer.destroyed){ const code=S.code, st=S.st, last=S.lastSt; joinOnline(code); S.st=st; S.lastSt=last; render(); return; }
+    if (peer.disconnected){ try{ peer.reconnect(); }catch(e){} return; }
+    if (!NET.hostConn || !NET.hostConn.open) connectHost();
+  }
+}
+function startHostKeep(st){ const code=S.code; startHost(code, st, false, true); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState==='visible') setTimeout(revive, 300); });
+window.addEventListener('pageshow', () => setTimeout(revive, 300));
+window.addEventListener('online', () => { if (S.mode==='home') render(); else setTimeout(revive, 500); });
 window.addEventListener('offline', () => { if (S.mode==='home') render(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
