@@ -121,7 +121,7 @@ button.small{padding:5px 10px;font-size:13px}
   </div>
 </div>
 
-<script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
 <script>
 (() => {
 'use strict';
@@ -269,7 +269,7 @@ function renderHeader(){
   $('hdr').innerHTML = h;
 }
 function renderHome(){
-  const online = typeof Peer !== 'undefined' && navigator.onLine !== false;
+  const online = typeof mqtt !== 'undefined' && navigator.onLine !== false;
   const code = (location.hash||'').slice(1).toLowerCase();
   let h = '<h2>Nouvelle expédition</h2>';
   h += '<div><label class="label" for="nick">Ton nom de grimpeur</label><div class="row" style="margin-top:6px"><input type="text" id="nick" maxlength="16" autocomplete="nickname" placeholder="Ex. Simon" value="'+esc(S.nick)+'"></div></div>';
@@ -298,11 +298,11 @@ function renderGame(){
   const panel = $('panel');
   if (!st){
     let h = '<h2>Salle '+esc(S.code.toUpperCase())+'</h2>';
-    if (!S.connected) h += '<p class="status">Connexion au service de mise en relation…</p>';
+    if (!S.connected) h += '<p class="status">Connexion au relais…</p>';
     else if (!S.waitedHost) h += '<p class="status">Connexion à la partie…</p>';
     else {
       h += '<p class="status">La partie '+esc(S.code.toUpperCase())+' ne répond pas encore.</p>';
-      h += '<p class="note">La personne qui t’a invité doit avoir Cordée ouvert <b>à l’écran</b>. Sur téléphone, le jeu s’endort quand on passe sur WhatsApp : demande-lui de revenir sur Cordée. Nouvelle tentative automatique toutes les 3 secondes'+(S.tries?' (essai '+S.tries+')':'')+'.</p>';
+      h += '<p class="note">La personne qui t’a invité doit avoir Cordée ouvert <b>à l’écran</b>. Sur téléphone, le jeu s’endort quand on passe sur WhatsApp : demande-lui de revenir sur Cordée. Le jeu l’attend et entrera dès qu’elle revient.</p>';
       if (S.lastSt) h += '<div class="row"><button id="takeover">Reprendre la partie en cours comme hôte</button></div>';
       h += '<details><summary class="note">Ce code n’est pas encore utilisé ?</summary><div class="row" style="margin-top:8px"><button id="hostnew">Ouvrir moi-même la partie '+esc(S.code.toUpperCase())+'</button></div></details>';
     }
@@ -420,171 +420,176 @@ function doAct(a, o){
     return;
   }
   // client: send the request to the host, who applies it
-  const conn = NET.hostConn;
-  if (!conn || !conn.open || !S.st) return;
+  if (!sendReq(a, o)) return;
   S.pending = true; render();
-  try{ conn.send({t:'req', a, o:o==null?null:o, s:S.st.s}); }catch(e){}
   setTimeout(()=>{ if (S.pending){ S.pending=false; render(); } }, 4000);
 }
 
-// ---------- online : pair-à-pair avec PeerJS ----------
-// Le créateur de la partie est l'hôte : il détient l'état et le diffuse.
-// Les autres envoient leurs actions à l'hôte, qui les vérifie et les applique.
-const PEER_OPTS = window.CORDEE_PEER_OPTS || { debug: 0, config: { iceServers: [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
-] } };
-const NET = { peer:null, conns:new Map(), hostConn:null, retry:null };
-const hostId = code => 'cordee-jeu-'+code;
+// ---------- online : relais MQTT public ----------
+// Les joueurs ne se connectent pas directement entre eux : tout passe par un relais public gratuit
+// (MQTT sur WebSocket), ce qui marche sur tous les réseaux (wifi, 4G/5G, navigateur de WhatsApp...).
+// Le créateur de la partie est l'hôte : il garde l'état du jeu, vérifie les actions et publie l'état.
+const BROKERS = window.CORDEE_BROKERS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+const TOPIC = code => 'cordee-jeu/v2/'+code;
+const NET = { client:null, broker:0, seen:new Map(), lastHost:0, lastSig:null, scanned:0, scanTimer:null, failTimer:null, pendingHost:null };
 S.myPid = Math.random().toString(36).slice(2,12);
 function randCode(){ const A='abcdefghjkmnpqrstuvwxyz23456789'; let s=''; for(let i=0;i<4;i++) s+=A[Math.floor(Math.random()*A.length)]; return s; }
 function presentPeers(){
   if (S.mode!=='online') return null;
-  if (S.host){ const s=new Set([S.myPid]); NET.conns.forEach((c,pid)=>{ if(c.open) s.add(pid); }); return s; }
+  if (S.host){ const s=new Set([S.myPid]); NET.seen.forEach((t,pid)=>s.add(pid)); return s; }
   return new Set(S.online||[]);
 }
 function isPresent(pid){ const s=presentPeers(); return !!(s && s.has(pid)); }
+function send(kind, obj){
+  const c = NET.client; if (!c || !c.connected || !S.code) return false;
+  try{ c.publish(TOPIC(S.code)+'/'+kind, JSON.stringify(obj), kind==='state' ? {qos:1, retain:true} : {qos:0}); return true; }catch(e){ return false; }
+}
+function closeClient(){
+  clearTimeout(NET.scanTimer); clearTimeout(NET.failTimer);
+  const c = NET.client; NET.client = null;
+  if (c){ try{ c.end(false); }catch(e){} }
+}
 function destroyNet(){
-  clearTimeout(NET.retry);
-  NET.conns.forEach(c=>{ try{ c.close(); }catch(e){} }); NET.conns.clear();
-  if (NET.hostConn){ try{ NET.hostConn.close(); }catch(e){} } NET.hostConn=null;
-  if (NET.peer){ try{ NET.peer.destroy(); }catch(e){} } NET.peer=null;
+  if (S.mode==='online' && !S.host) send('req', {t:'bye', pid:S.myPid});
+  closeClient(); NET.seen.clear(); NET.pendingHost = null;
 }
 function setHash(code){ try{ history.replaceState(null,'', code ? '#'+code : location.pathname+location.search); }catch(e){} }
 function enterRoom(code){
   S.mode='online'; S.code=code; S.host=false; S.st=null; S.waitedHost=false; S.hostGone=false; S.online=[]; S.connected=false; S.err='';
-  S.myPeer = S.myPid; S.hostPeer=null; NET.lastHost = 0; NET.lastSig = null; S.tries = 0;
+  S.myPeer = S.myPid; S.hostPeer=null; NET.lastHost = 0; NET.lastSig = null; S.tries = 0; NET.scanned = 0;
   S.lastSt = (store.get('cordee:game:'+code)||{}).st || null;
   setHash(code);
 }
-function createOnline(){ startHost(randCode(), newState(), true); }
-
-function startHost(code, st, fresh, keep){
-  destroyNet(); enterRoom(code);
-  let peer;
-  try{ peer = new Peer(hostId(code), PEER_OPTS); }catch(e){ S.err='Le jeu en ligne ne démarre pas sur ce navigateur.'; render(); return; }
-  NET.peer = peer; render();
-  peer.on('open', () => { S.connected = true; S.err=''; S.keepTries=0; if (S.host && S.st){ broadcast(); render(); return; } becomeHost(st); });
-  peer.on('connection', conn => {
-    conn.on('data', d => onHostData(conn, d));
-    conn.on('close', () => {
-      if (conn.pid && NET.conns.get(conn.pid)===conn) NET.conns.delete(conn.pid);
-      if (S.st && S.st.ph==='lobby'){
-        const n = S.st.pl.length;
-        S.st.pl = S.st.pl.filter(p => p.p===S.myPid || NET.conns.has(p.p));
-        if (n !== S.st.pl.length){ afterChange(); return; }
-      }
-      broadcast(); render();
-    });
-    conn.on('error', ()=>{});
+function useBroker(i){
+  closeClient();
+  if (typeof mqtt === 'undefined'){ S.err='Le jeu en ligne ne démarre pas sur ce navigateur.'; render(); return; }
+  NET.broker = i;
+  const code = S.code;
+  let c;
+  try{
+    c = mqtt.connect(BROKERS[i], { clientId:'cordee_'+S.myPid+'_'+Math.random().toString(36).slice(2,6), clean:true, keepalive:20,
+      reconnectPeriod:2000, connectTimeout:8000, will:{ topic:TOPIC(code)+'/req', payload:JSON.stringify({t:'bye', pid:S.myPid}), qos:0, retain:false } });
+  }catch(e){ S.err='Relais injoignable.'; render(); return; }
+  NET.client = c;
+  // relais injoignable : on passe au suivant
+  NET.failTimer = setTimeout(()=>{ if (NET.client===c && !c.connected){ S.err='Relais n°'+(i+1)+' injoignable, essai du suivant…'; render(); useBroker((i+1)%BROKERS.length); } }, 9000);
+  c.on('connect', () => { if (NET.client!==c) return; clearTimeout(NET.failTimer); onConnect(c); });
+  c.on('close', () => { if (NET.client!==c) return; if (S.connected){ S.connected=false; render(); } });
+  c.on('error', e => { if (NET.client!==c) return; S.err='Relais : '+((e && e.message) || 'erreur'); render(); });
+  c.on('message', (topic, buf, packet) => {
+    if (NET.client!==c) return;
+    let d; try{ d = JSON.parse(buf.toString()); }catch(e){ return; }
+    if (!d || typeof d!=='object') return;
+    if (topic.endsWith('/state')) onState(d, !!(packet && packet.retain));
+    else if (topic.endsWith('/req')) onReq(d);
   });
-  peer.on('disconnected', () => { S.connected=false; render(); setTimeout(()=>{ try{ if (NET.peer===peer && !peer.destroyed) peer.reconnect(); }catch(e){} }, 1500); });
-  peer.on('error', err => {
-    if (NET.peer !== peer) return;
-    if (err.type==='unavailable-id'){
-      if (fresh){ startHost(randCode(), newState(), true); return; }
-      // L'ancienne connexion de l'hôte n'est pas encore libérée : on réessaie un moment avant d'abandonner.
-      if (keep && (S.keepTries=(S.keepTries||0)+1) <= 10){ S.err='Réouverture de la salle…'; render(); setTimeout(()=>startHost(code, st, false, true), 3000); return; }
-      S.keepTries = 0;
-      setTimeout(()=>joinOnline(code), 1000); return;
-    }
-    if (err.type==='peer-unavailable') return;
-    S.connected=false; S.err='Connexion difficile ('+err.type+'). Nouvelle tentative…'; render();
-    setTimeout(revive, 2500);
-  });
+  render();
 }
-function becomeHost(st){
-  S.host = true; S.st = st; S.hostGone=false; S.hostPeer = S.myPid; S.err='';
-  if (!st.pl.some(p=>p.p===S.myPid)) addPlayer(st, S.myPid, S.nick, isPresent);
-  st.s++;
-  afterChange();
-}
-function onHostData(conn, d){
-  if (!S.host || !S.st || !d || typeof d!=='object') return;
-  conn.last = Date.now();
-  if (d.t==='ping') return;
-  const st = S.st; let changed = false;
-  if (d.t==='hello' && typeof d.pid==='string' && d.pid.length<=24){
-    const old = NET.conns.get(d.pid); if (old && old!==conn){ try{ old.close(); }catch(e){} }
-    conn.pid = d.pid; conn.last = Date.now(); NET.conns.set(d.pid, conn);
-    if (typeof d.nick==='string' && addPlayer(st, d.pid, d.nick, isPresent)) changed = true;
-    if (!changed){ broadcast(); render(); }
-  }
-  if (d.t==='req' && conn.pid && typeof d.a==='string' && d.s===st.s && ['roll','choose','stop','pass'].includes(d.a)){
-    const idx = st.pl.findIndex(x=>x.p===conn.pid);
-    if (idx>=0 && st.ph==='play' && st.t===idx && act(st, d.a, typeof d.o==='number'?d.o:null)){ st.s++; changed = true; }
-  }
-  if (changed) afterChange();
-}
-function payload(){ return {t:'state', st:S.st, on:[...presentPeers()], h:S.myPid}; }
-function broadcast(){ if (!S.host) return; const p = payload(); NET.conns.forEach(c=>{ try{ if (c.open) c.send(p); }catch(e){} }); }
-function publish(){ store.set('cordee:game:'+S.code, {st:S.st, wasHost:true}); broadcast(); }
-
-function joinOnline(code){
-  destroyNet(); enterRoom(code);
-  let peer;
-  try{ peer = new Peer(PEER_OPTS); }catch(e){ S.err='Le jeu en ligne ne démarre pas sur ce navigateur.'; render(); return; }
-  NET.peer = peer; render();
-  peer.on('open', () => { S.connected = true; S.err=''; render(); connectHost(); });
-  peer.on('disconnected', () => { S.connected=false; render(); setTimeout(()=>{ try{ if (NET.peer===peer && !peer.destroyed) peer.reconnect(); }catch(e){} }, 1500); });
-  peer.on('error', err => {
-    if (NET.peer !== peer) return;
-    if (err.type==='peer-unavailable'){ hostMissing(); return; }
-    S.connected=false; S.err='Connexion difficile ('+err.type+'). Nouvelle tentative…'; render();
-    setTimeout(revive, 2500);
-  });
+function onConnect(c){
+  S.connected = true; S.err = '';
+  c.subscribe([TOPIC(S.code)+'/state', TOPIC(S.code)+'/req'], {qos:0});
+  if (S.host){ publish(); render(); return; }
+  if (NET.pendingHost){ const st = NET.pendingHost; NET.pendingHost = null; becomeHost(st); return; }
+  sendPing();
+  render();
+  // Pas de partie sur ce relais ? On regarde sur les autres, puis on revient attendre sur le premier.
+  clearTimeout(NET.scanTimer);
+  NET.scanTimer = setTimeout(() => {
+    if (S.host || NET.client!==c || NET.lastHost) return;
+    if (NET.scanned < BROKERS.length-1){ NET.scanned++; useBroker((NET.broker+1)%BROKERS.length); return; }
+    hostMissing();
+  }, 5000);
 }
 function hostMissing(){
   S.waitedHost = true;
   if (S.st) S.hostGone = true;
   const saved = store.get('cordee:game:'+S.code);
-  if (saved && saved.wasHost && saved.st && !S.triedResume){ S.triedResume = true; startHost(S.code, clone(saved.st), false); return; }
-  render(); scheduleRetry();
+  if (saved && saved.wasHost && saved.st && !S.triedResume){ S.triedResume = true; becomeHost(clone(saved.st), true); return; }
+  if (NET.broker !== 0){ NET.scanned = BROKERS.length; useBroker(0); return; }
+  render();
 }
-function connectHost(){
-  if (!NET.peer || S.host || S.mode!=='online') return;
-  if (NET.hostConn){ try{ NET.hostConn.close(); }catch(e){} }
-  const conn = NET.peer.connect(hostId(S.code), {reliable:true});
-  NET.hostConn = conn; S.tries = (S.tries||0) + 1;
-  try{
-    const pc = conn.peerConnection;
-    if (pc) pc.addEventListener('iceconnectionstatechange', () => {
-      if (pc.iceConnectionState==='failed' && NET.hostConn===conn){ S.err='La connexion directe avec l’hôte a échoué (réseaux incompatibles). Essayez tous les deux sur le même wifi, ou l’un en wifi et l’autre en 4G/5G.'; render(); }
-    });
-  }catch(e){}
-  const timer = setTimeout(()=>{ if (!conn.open && NET.hostConn===conn) hostMissing(); }, 9000);
-  conn.on('open', () => { clearTimeout(timer); S.hostGone=false; S.err=''; S.tries=0; conn.send({t:'hello', pid:S.myPid, nick:S.nick}); });
-  conn.on('data', d => {
-    if (NET.hostConn!==conn || !d || d.t!=='state' || !d.st || !Array.isArray(d.st.pl)) return;
-    NET.lastHost = Date.now(); if (S.hostGone){ S.hostGone = false; }
-    const sig = JSON.stringify([d.st, d.on, d.h]);
-    if (sig === NET.lastSig && !S.pending) return;
-    NET.lastSig = sig;
-    const prev = S.st ? S.st.s : -1;
-    S.st = d.st; S.lastSt = d.st; S.online = Array.isArray(d.on) ? d.on : []; S.hostPeer = d.h || null;
-    if (d.st.s !== prev) S.pending = false;
-    store.set('cordee:game:'+S.code, {st:d.st, wasHost:false});
-    render();
-  });
-  conn.on('close', () => { clearTimeout(timer); if (NET.hostConn!==conn || S.host || S.mode!=='online') return; S.hostGone = true; render(); scheduleRetry(); });
-  conn.on('error', ()=>{});
+function createOnline(){ startHost(randCode(), newState(), true); }
+function startHost(code, st, fresh){
+  // fresh: nouvelle partie ; sinon on reprend une partie existante (et on prend la main sur l'ancien hôte)
+  if (S.mode==='online' && S.code===code && NET.client && NET.client.connected){ becomeHost(st, !fresh); return; }
+  destroyNet(); enterRoom(code);
+  if (!fresh) st.e = (st.e||1) + 1;
+  NET.pendingHost = st;
+  useBroker(0);
 }
-// Battement de cœur : détecte vite un joueur ou un hôte parti.
+function becomeHost(st, bump){
+  if (bump) st.e = (st.e||1) + 1;
+  clearTimeout(NET.scanTimer);
+  S.host = true; S.st = st; S.hostGone=false; S.hostPeer = S.myPid; S.err=''; S.waitedHost=false;
+  if (!st.pl.some(p=>p.p===S.myPid)) addPlayer(st, S.myPid, S.nick, isPresent);
+  st.s++;
+  afterChange();
+}
+function payload(){ return {t:'state', st:S.st, on:[...presentPeers()], h:S.myPid, ts:Date.now()}; }
+function publish(){ if (!S.host || !S.st) return; store.set('cordee:game:'+S.code, {st:S.st, wasHost:true}); send('state', payload()); }
+function broadcast(){ publish(); }
+function onReq(d){
+  if (!S.host || !S.st || typeof d.pid!=='string' || d.pid.length>24 || d.pid===S.myPid) return;
+  const st = S.st; let changed = false;
+  if (d.t==='bye'){
+    NET.seen.delete(d.pid);
+    if (st.ph==='lobby'){ const n=st.pl.length; st.pl = st.pl.filter(p=>p.p===S.myPid || NET.seen.has(p.p)); changed = n!==st.pl.length; }
+    if (changed) afterChange(); else { publish(); render(); }
+    return;
+  }
+  const isNew = !NET.seen.has(d.pid);
+  NET.seen.set(d.pid, Date.now());
+  if (typeof d.nick==='string' && !st.pl.some(p=>p.p===d.pid) && addPlayer(st, d.pid, d.nick, isPresent)) changed = true;
+  if (d.t==='req' && typeof d.a==='string' && d.s===st.s && ['roll','choose','stop','pass'].includes(d.a)){
+    const idx = st.pl.findIndex(x=>x.p===d.pid);
+    if (idx>=0 && st.ph==='play' && st.t===idx && act(st, d.a, typeof d.o==='number'?d.o:null)){ st.s++; changed = true; }
+  }
+  if (changed) afterChange();
+  else if (isNew){ publish(); render(); }
+}
+function onState(d, retained){
+  if (!d.st || !Array.isArray(d.st.pl) || typeof d.h!=='string') return;
+  if (d.h === S.myPid) return;   // notre propre publication
+  const fresh = !retained || (typeof d.ts==='number' && Math.abs(Date.now()-d.ts) < 20000);
+  if (S.host){
+    // un autre hôte a repris la partie : on lui laisse la main
+    const e = d.st.e||1, mine = S.st.e||1;
+    if (!retained && (e > mine || (e===mine && d.h < S.myPid))){ S.host = false; store.set('cordee:game:'+S.code, {st:S.st, wasHost:false}); }
+    else return;
+  }
+  S.lastSt = d.st;
+  if (!fresh){ if (!S.st){ S.waitedHost = true; render(); } return; }
+  NET.lastHost = Date.now(); S.hostGone = false; S.waitedHost = false; clearTimeout(NET.scanTimer);
+  if (S.myPid && !d.st.pl.some(p=>p.p===S.myPid) && !NET.helloAt) { NET.helloAt = Date.now(); sendPing(); }
+  const sig = JSON.stringify([d.st, d.on, d.h]);
+  if (sig === NET.lastSig && !S.pending) return;
+  NET.lastSig = sig;
+  const prev = S.st ? S.st.s : -1;
+  S.st = d.st; S.online = Array.isArray(d.on) ? d.on : []; S.hostPeer = d.h;
+  if (d.st.s !== prev) S.pending = false;
+  store.set('cordee:game:'+S.code, {st:d.st, wasHost:false});
+  render();
+}
+function sendPing(){ send('req', {t:'ping', pid:S.myPid, nick:S.nick}); NET.helloAt = 0; }
+function sendReq(a, o){
+  if (!S.st) return false;
+  return send('req', {t:'req', pid:S.myPid, nick:S.nick, a, o:o==null?null:o, s:S.st.s});
+}
+
+// Battement de cœur : l'hôte republie l'état, les joueurs signalent leur présence.
 setInterval(() => {
   if (S.mode!=='online') return;
   const now = Date.now();
   if (S.host){
     let gone = false;
-    NET.conns.forEach((c,pid) => { if (now-(c.last||0) > 10000){ try{ c.close(); }catch(e){} NET.conns.delete(pid); gone = true; } });
-    if (gone && S.st && S.st.ph==='lobby'){ S.st.pl = S.st.pl.filter(p => p.p===S.myPid || NET.conns.has(p.p)); afterChange(); return; }
-    broadcast(); if (gone) render();
-  } else if (NET.hostConn){
-    try{ if (NET.hostConn.open) NET.hostConn.send({t:'ping'}); }catch(e){}
-    if (S.st && NET.lastHost && now-NET.lastHost > 9000 && !S.hostGone){ S.hostGone = true; render(); connectHost(); }
+    NET.seen.forEach((t,pid) => { if (now-t > 10000){ NET.seen.delete(pid); gone = true; } });
+    if (gone && S.st && S.st.ph==='lobby'){ S.st.pl = S.st.pl.filter(p => p.p===S.myPid || NET.seen.has(p.p)); afterChange(); return; }
+    publish(); if (gone) render();
+  } else {
+    sendPing();
+    if (S.st && NET.lastHost && now-NET.lastHost > 9000 && !S.hostGone){ S.hostGone = true; render(); }
   }
 }, 3000);
-function scheduleRetry(){ clearTimeout(NET.retry); NET.retry = setTimeout(()=>{ if (S.mode==='online' && !S.host) connectHost(); }, 3000); }
 
 function leave(){
   clearTimeout(bustTimer);
@@ -599,23 +604,18 @@ function leave(){
 render();
 {
   const code = (location.hash||'').slice(1).toLowerCase();
-  if (typeof Peer !== 'undefined' && /^[a-z0-9]{4}$/.test(code) && S.nick) joinOnline(code);
+  if (typeof mqtt !== 'undefined' && /^[a-z0-9]{4}$/.test(code) && S.nick) joinOnline(code);
 }
-// Réveil : un téléphone met le jeu en pause quand on change d'appli ; on rétablit la salle au retour.
+function joinOnline(code){ destroyNet(); enterRoom(code); useBroker(0); }
+
+// Réveil : un téléphone met le jeu en pause quand on change d'appli ; on se reconnecte au retour.
 function revive(){
   if (S.mode!=='online' || !S.code) return;
-  const peer = NET.peer;
-  if (S.host){
-    if (!peer || peer.destroyed){ const st = S.st; NET.peer=null; startHostKeep(st); return; }
-    if (peer.disconnected){ try{ peer.reconnect(); }catch(e){} }
-    broadcast();
-  } else {
-    if (!peer || peer.destroyed){ const code=S.code, st=S.st, last=S.lastSt; joinOnline(code); S.st=st; S.lastSt=last; render(); return; }
-    if (peer.disconnected){ try{ peer.reconnect(); }catch(e){} return; }
-    if (!NET.hostConn || !NET.hostConn.open) connectHost();
-  }
+  const c = NET.client;
+  if (!c){ useBroker(NET.broker||0); return; }
+  if (!c.connected){ try{ c.reconnect(); }catch(e){} return; }
+  if (S.host) publish(); else sendPing();
 }
-function startHostKeep(st){ const code=S.code; startHost(code, st, false, true); }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState==='visible') setTimeout(revive, 300); });
 window.addEventListener('pageshow', () => setTimeout(revive, 300));
 window.addEventListener('online', () => { if (S.mode==='home') render(); else setTimeout(revive, 500); });

@@ -20,12 +20,12 @@ Le jeu s'installe comme une application (bouton « Installer » du navigateur, o
 
 ## Comment marche le multijoueur
 
-Pas de serveur à maintenir : les navigateurs se parlent directement (WebRTC) grâce à [PeerJS](https://peerjs.com/), dont le service gratuit de mise en relation sert uniquement à ce que les joueurs se trouvent. Le créateur de la partie est l'hôte : il garde l'état du jeu et le transmet aux autres. Si l'hôte quitte, un autre joueur peut reprendre la partie en un clic. Après un rechargement, on retrouve sa place en gardant le même nom.
+Pas de serveur à maintenir : les messages passent par un relais MQTT public et gratuit ([EMQX](https://www.emqx.com/en/mqtt/public-mqtt5-broker), avec [HiveMQ](https://www.hivemq.com/mqtt/public-mqtt-broker/) en secours), sur WebSocket sécurisé. Ça fonctionne sur tous les réseaux : wifi, 4G/5G, navigateur intégré de WhatsApp. Le créateur de la partie est l'hôte : il garde l'état du jeu, vérifie les actions et publie l'état. Le relais étant public, n'y mets rien de privé : seuls les noms des joueurs et l'état de la partie y passent. Si l'hôte quitte, un autre joueur peut reprendre la partie en un clic. Après un rechargement, on retrouve sa place en gardant le même nom.
 
 ## Fichiers
 
 - `index.html` : le jeu complet (règles, affichage, réseau)
-- `peerjs.min.js` : PeerJS 1.5.4 (licence MIT, voir `peerjs.LICENSE`)
+- `mqtt.min.js` : MQTT.js 5.16.1 (licence MIT, voir `mqtt.LICENSE`)
 - `sw.js`, `manifest.webmanifest`, icônes : l'installation en application et le mode hors ligne
 
 Hébergé gratuitement avec GitHub Pages, sans étape de build.

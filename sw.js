@@ -1,6 +1,6 @@
 // Cordée : met le jeu en cache pour qu'il s'ouvre même hors ligne.
-const VERSION = 'cordee-v2';
-const SHELL = ['./', 'index.html', 'peerjs.min.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const VERSION = 'cordee-v3';
+const SHELL = ['./', 'index.html', 'mqtt.min.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
