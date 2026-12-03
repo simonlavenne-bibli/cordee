@@ -104,6 +104,16 @@ button.small{padding:5px 10px;font-size:13px}
 .log{list-style:none;margin:0;padding:0;font-size:13.5px;color:var(--muted);display:flex;flex-direction:column;gap:3px}
 .hidden-panel{display:none}
 .big{font-family:var(--display);font-size:34px;font-weight:800;text-transform:uppercase;line-height:1}
+dialog#rules{border:1px solid var(--line);border-radius:12px;padding:0;background:var(--surface);color:var(--ink);width:min(560px,calc(100vw - 32px));max-height:min(85vh,720px)}
+dialog#rules::backdrop{background:rgba(10,16,20,.55)}
+.dlg{display:flex;flex-direction:column;max-height:inherit}
+.dlg-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.dlg-body{overflow-y:auto;padding:16px 18px 20px;display:flex;flex-direction:column;gap:14px}
+.legend{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.legend li{display:grid;grid-template-columns:22px 1fr;align-items:center;gap:10px}
+.legend li>span:first-child{justify-self:center}
+.lg-flag{color:var(--accent);font-weight:700;width:16px;text-align:center}
+.lg-top{width:22px;height:14px;border-radius:3px;background:var(--snow);border:1px dashed var(--line)}
 </style>
 
 </head>
@@ -111,7 +121,7 @@ button.small{padding:5px 10px;font-size:13px}
 <div class="wrap">
   <header>
     <div class="brand"><h1>Cordée</h1><span class="tag">Grimpe, risque, plante ton drapeau.</span></div>
-    <div class="row" id="hdr"></div>
+    <div class="row"><div class="row" id="hdr"></div><button class="small" id="rulesBtn" aria-haspopup="dialog">Règles</button></div>
   </header>
   <div class="layout">
     <section class="boardbox" aria-label="Plateau">
@@ -121,7 +131,31 @@ button.small{padding:5px 10px;font-size:13px}
   </div>
 </div>
 
-<script src="mqtt.min.js?v=5"></script>
+<dialog id="rules" aria-labelledby="rulesTitle">
+  <div class="dlg">
+    <div class="dlg-head"><h2 id="rulesTitle">Règles</h2><button class="small" id="rulesClose">Fermer</button></div>
+    <div class="dlg-body">
+      <ol class="rules">
+        <li>À ton tour, lance 4 dés et forme deux paires. Chaque somme fait monter un grimpeur sur la voie du même numéro (2 à 12).</li>
+        <li>Tu as 3 grimpeurs par tour. Une fois les 3 posés, seules leurs voies peuvent encore avancer.</li>
+        <li>Si une seule des deux sommes peut avancer, tu ne joues que celle-là. Si les deux peuvent avancer mais qu’il ne te reste qu’un grimpeur, tu choisis.</li>
+        <li>Relance autant que tu veux. Si aucune paire ne peut avancer, tu dévisses : tout le gain du tour est perdu.</li>
+        <li>Arrête-toi pour installer ton camp : ta progression est gardée pour les tours suivants.</li>
+        <li>Atteins le sommet d’une voie et installe ton camp pour y planter ton drapeau. La voie est alors fermée à tout le monde et les autres y perdent leur avance.</li>
+        <li>Le premier à planter 3 drapeaux gagne.</li>
+      </ol>
+      <div class="label">Sur le plateau</div>
+      <ul class="legend">
+        <li><span class="pdot" style="--pc:var(--p0)"></span> Camp d’un joueur : sa progression gardée.</li>
+        <li><span class="climber" style="--pc:var(--p1)"></span> Grimpeur du tour en cours : perdu en cas de chute.</li>
+        <li><span class="lg-flag">⚑</span> Voie conquise, fermée à tous.</li>
+        <li><span class="lg-top"></span> Case du sommet de chaque voie.</li>
+      </ul>
+      <p class="note">Les voies du milieu (6, 7, 8) sortent souvent aux dés mais sont longues. Les voies des bords (2, 3, 11, 12) sont courtes mais rares.</p>
+    </div>
+  </div>
+</dialog>
+<script src="mqtt.min.js?v=6"></script>
 <script>
 (() => {
 'use strict';
@@ -278,13 +312,7 @@ function renderHome(){
   if (S.busy) h += '<p class="note">'+esc(S.busy)+'</p>';
   h += '<div class="row"><button id="local">Jouer à plusieurs sur cet appareil</button></div>';
   if (S.err) h += '<p class="warn">'+esc(S.err)+'</p>';
-  h += '<div><div class="label">Règles</div><ol class="rules" style="margin-top:8px">'+
-    '<li>À ton tour, lance 4 dés et forme deux paires. Chaque somme fait monter un grimpeur sur la voie du même numéro (2 à 12).</li>'+
-    '<li>Tu as 3 grimpeurs par tour. Une fois les 3 posés, seules leurs voies peuvent encore avancer.</li>'+
-    '<li>Relance autant que tu veux. Si aucune paire ne peut avancer, tu dévisses : tout le gain du tour est perdu.</li>'+
-    '<li>Arrête-toi pour installer ton camp : ta progression est gardée. Atteins le sommet d’une voie pour y planter ton drapeau, elle est fermée aux autres.</li>'+
-    '<li>Le premier à planter 3 drapeaux gagne.</li></ol></div>';
-  h += '<p class="note" style="font-size:12px">Version 5</p>';
+  h += '<p class="note" style="font-size:12px">Version 6 · Les règles sont dans le bouton « Règles » en haut, à tout moment.</p>';
   $('panel').innerHTML = h;
   $('nick').addEventListener('input', e => { S.nick = e.target.value; store.set('cordee:nick', S.nick.trim()); });
   $('create').onclick = async () => { if (!needNick()) return; if (await ensureMqtt()) createOnline(); };
@@ -402,6 +430,16 @@ function render(){
     if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)) { navigator.share({title:'Cordée', text:'Rejoins ma partie de Cordée (code '+S.code.toUpperCase()+')', url:t}).catch(()=>{}); return; }
     try{ navigator.clipboard.writeText(t).then(done, fail); }catch(e){ fail(); } };
   const l=$('leave'); if (l) l.onclick = leave;
+}
+
+// ---------- règles ----------
+{
+  const dlg = $('rules');
+  const open = () => { try{ dlg.showModal(); }catch(e){ dlg.setAttribute('open',''); } };
+  const close = () => { try{ dlg.close(); }catch(e){ dlg.removeAttribute('open'); } };
+  $('rulesBtn').onclick = open;
+  $('rulesClose').onclick = close;
+  dlg.addEventListener('click', e => { if (e.target === dlg) close(); });
 }
 
 // ---------- actions ----------
@@ -612,7 +650,7 @@ function loadScript(src){ return new Promise(res => { const el=document.createEl
 async function ensureMqtt(){
   if (typeof mqtt !== 'undefined') return true;
   S.busy = 'Chargement du module en ligne…'; S.err=''; render();
-  const srcs = ['mqtt.min.js?v=5&r='+Date.now(), 'https://unpkg.com/mqtt@5.16.1/dist/mqtt.min.js', 'https://cdn.jsdelivr.net/npm/mqtt@5.16.1/dist/mqtt.min.js'];
+  const srcs = ['mqtt.min.js?v=6&r='+Date.now(), 'https://unpkg.com/mqtt@5.16.1/dist/mqtt.min.js', 'https://cdn.jsdelivr.net/npm/mqtt@5.16.1/dist/mqtt.min.js'];
   for (const src of srcs){ if (await loadScript(src) && typeof mqtt !== 'undefined') break; }
   S.busy = '';
   if (typeof mqtt === 'undefined'){
