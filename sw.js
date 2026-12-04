@@ -1,7 +1,7 @@
 // Cordée : met le jeu en cache pour qu'il s'ouvre même hors ligne.
 // Réseau d'abord (sans le cache HTTP du navigateur), copie locale seulement si le réseau manque.
-const VERSION = 'cordee-v6';
-const SHELL = ['./', 'index.html', 'mqtt.min.js?v=6', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const VERSION = 'cordee-v7';
+const SHELL = ['./', 'index.html', 'mqtt.min.js?v=7', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, {cache:'reload'})))).catch(() => {}).then(() => self.skipWaiting()));
 });

@@ -10,6 +10,12 @@ Jeu de dés multijoueur en ligne, gratuit, sans compte. Grimpe sur 11 voies (2 �
 
 Le jeu s'installe comme une application (bouton « Installer » du navigateur, ou « Sur l'écran d'accueil » sur iPhone) et s'ouvre même sans réseau, en mode « Jouer à plusieurs sur cet appareil ».
 
+## Partie tour par tour
+
+Pour jouer chacun quand il peut : **Partie tour par tour** crée une partie avec un code de 6 caractères. Elle reste disponible même quand personne n'est connecté, et chaque joueur la retrouve dans « Mes parties tour par tour » sur l'accueil.
+
+Pour être prévenu quand c'est ton tour, installe l'appli gratuite [ntfy](https://ntfy.sh) (sans compte) et abonne-toi au canal affiché dans la partie. Un seul abonnement suffit pour toutes tes parties.
+
 ## Règles
 
 - À ton tour, lance 4 dés et forme deux paires. Chaque somme fait monter un grimpeur sur la voie du même numéro.

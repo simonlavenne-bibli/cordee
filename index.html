@@ -114,6 +114,8 @@ dialog#rules::backdrop{background:rgba(10,16,20,.55)}
 .legend li>span:first-child{justify-self:center}
 .lg-flag{color:var(--accent);font-weight:700;width:16px;text-align:center}
 .lg-top{width:22px;height:14px;border-radius:3px;background:var(--snow);border:1px dashed var(--line)}
+a{color:var(--accent)}
+.notif summary{cursor:pointer}
 </style>
 
 </head>
@@ -155,7 +157,7 @@ dialog#rules::backdrop{background:rgba(10,16,20,.55)}
     </div>
   </div>
 </dialog>
-<script src="mqtt.min.js?v=6"></script>
+<script src="mqtt.min.js?v=7"></script>
 <script>
 (() => {
 'use strict';
@@ -239,7 +241,7 @@ function act(st, a, o){
   }
   if (a === 'pass'){ if (st.sp!=='bust') return false; nextTurn(st); return true; }
   if (a === 'skip'){ log(st, me.n+' passe son tour.'); nextTurn(st); return true; }
-  if (a === 'again'){ const pl = st.pl.map(p=>({p:p.p,n:p.n,c:p.c,k:COLS.map(()=>0)})); const e=st.e; Object.assign(st,newState(),{pl,e,s:st.s}); log(st,'Nouvelle partie, même cordée.'); return true; }
+  if (a === 'again'){ const pl = st.pl.map(p=>({p:p.p,n:p.n,c:p.c,nt:p.nt,k:COLS.map(()=>0)})); const e=st.e; Object.assign(st,newState(),{pl,e,s:st.s}); log(st,'Nouvelle partie, même cordée.'); return true; }
   return false;
 }
 
@@ -297,6 +299,10 @@ function renderHeader(){
     h += '<span class="chip"><span class="dot'+(S.connected?' on':'')+'"></span>Salle <b>'+esc(S.code.toUpperCase())+'</b></span>';
     h += '<button class="small" id="copy">Copier le lien d’invitation</button>';
     h += '<button class="small" id="leave">Quitter</button>';
+  } else if (S.mode==='async'){
+    h += '<span class="chip"><span class="dot'+(S.connected?' on':'')+'"></span>Tour par tour <b>'+esc(S.code.toUpperCase())+'</b></span>';
+    h += '<button class="small" id="copy">Copier le lien d’invitation</button>';
+    h += '<button class="small" id="leave">Mes parties</button>';
   } else if (S.mode==='local'){
     h += '<span class="chip">Sur cet appareil</span><button class="small" id="leave">Quitter</button>';
   }
@@ -307,16 +313,22 @@ function renderHome(){
   const code = (location.hash||'').slice(1).toLowerCase();
   let h = '<h2>Nouvelle expédition</h2>';
   h += '<div><label class="label" for="nick">Ton nom de grimpeur</label><div class="row" style="margin-top:6px"><input type="text" id="nick" maxlength="16" autocomplete="nickname" placeholder="Ex. Simon" value="'+esc(S.nick)+'"></div></div>';
-  h += '<div class="row"><button class="primary" id="create"'+(online?'':' disabled')+'>Créer une partie en ligne</button></div>';
-  h += '<div><label class="label" for="code">Rejoindre avec un code</label><div class="row" style="margin-top:6px"><input type="text" id="code" maxlength="4" placeholder="ABCD" style="font-family:var(--mono);text-transform:uppercase;letter-spacing:.2em" value="'+esc(/^[a-z0-9]{4}$/.test(code)?code.toUpperCase():'')+'"><button id="join"'+(online?'':' disabled')+'>Rejoindre</button></div></div>';
+  h += '<div class="row"><button class="primary" id="create"'+(online?'':' disabled')+'>Partie en direct</button><button class="primary" id="createAsync">Partie tour par tour</button></div>';
+  h += '<p class="note"><b>En direct</b> : tout le monde joue en même temps. <b>Tour par tour</b> : chacun joue quand il peut, et reçoit une notification quand c’est son tour.</p>';
+  h += '<div><label class="label" for="code">Rejoindre avec un code</label><div class="row" style="margin-top:6px"><input type="text" id="code" maxlength="6" placeholder="ABCD ou ABCDEF" style="font-family:var(--mono);text-transform:uppercase;letter-spacing:.2em" value="'+esc(/^([a-z0-9]{4}|[a-z0-9]{6})$/.test(code)?code.toUpperCase():'')+'"><button id="join"'+(online?'':' disabled')+'>Rejoindre</button></div></div>';
   if (S.busy) h += '<p class="note">'+esc(S.busy)+'</p>';
   h += '<div class="row"><button id="local">Jouer à plusieurs sur cet appareil</button></div>';
   if (S.err) h += '<p class="warn">'+esc(S.err)+'</p>';
-  h += '<p class="note" style="font-size:12px">Version 6 · Les règles sont dans le bouton « Règles » en haut, à tout moment.</p>';
+  h += asyncListHtml();
+  h += '<p class="note" style="font-size:12px">Version 7 · Les règles sont dans le bouton « Règles » en haut, à tout moment.</p>';
   $('panel').innerHTML = h;
   $('nick').addEventListener('input', e => { S.nick = e.target.value; store.set('cordee:nick', S.nick.trim()); });
   $('create').onclick = async () => { if (!needNick()) return; if (await ensureMqtt()) createOnline(); };
-  $('join').onclick = async () => { if (!needNick()) return; const c = $('code').value.trim().toLowerCase(); if (!/^[a-z0-9]{4}$/.test(c)){ S.err='Le code fait 4 caractères.'; render(); return; } if (await ensureMqtt()) joinOnline(c); };
+  $('createAsync').onclick = async () => { if (!needNick()) return; if (await ensureMqtt()) openAsync(randCode6(), true); };
+  $('join').onclick = async () => { if (!needNick()) return; const c = $('code').value.trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+    if (!/^([a-z0-9]{4}|[a-z0-9]{6})$/.test(c)){ S.err='Le code fait 4 caractères (en direct) ou 6 (tour par tour).'; render(); return; }
+    if (!(await ensureMqtt())) return; if (c.length===6) openAsync(c, false); else joinOnline(c); };
+  bindAsyncList();
   $('code').addEventListener('keydown', e => { if (e.key==='Enter') $('join').click(); });
   $('local').onclick = () => { S.mode='local'; S.st=newState(); S.err=''; render(); };
 }
@@ -325,6 +337,15 @@ function needNick(){ S.nick = ($('nick').value||'').trim(); if (!S.nick){ S.err=
 function renderGame(){
   const st = S.st;
   const panel = $('panel');
+  if (!st && S.mode==='async'){
+    let h = '<h2>Partie '+esc(S.code.toUpperCase())+'</h2>';
+    h += S.notFound ? '<p class="status">Partie introuvable.</p><p class="note">Vérifie le code (6 caractères). Si la partie vient d’être créée, réessaie dans un instant.</p><div class="row"><button id="retryA">Réessayer</button></div>'
+                    : '<p class="status">'+(S.connected?'Chargement de la partie…':'Connexion au relais…')+'</p>';
+    if (S.err) h += '<p class="warn">'+esc(S.err)+'</p>';
+    panel.innerHTML = h;
+    if ($('retryA')) $('retryA').onclick = () => openAsync(S.code, false);
+    return;
+  }
   if (!st){
     let h = '<h2>Salle '+esc(S.code.toUpperCase())+'</h2>';
     if (!S.connected) h += '<p class="status">Connexion au relais…</p>';
@@ -362,19 +383,25 @@ function renderGame(){
   if (st.ph==='lobby'){
     if (S.mode==='local'){
       h += '<div><label class="label" for="addn">Ajouter un joueur</label><div class="row" style="margin-top:6px"><input type="text" id="addn" maxlength="16" placeholder="Nom"><button id="addp"'+(st.pl.length>=MAXP?' disabled':'')+'>Ajouter</button></div></div>';
-    } else {
+    } else if (S.mode==='online') {
       h += '<p class="note">Envoie le lien d’invitation (bouton en haut) ou le code <b style="font-family:var(--mono);letter-spacing:.15em">'+esc(S.code.toUpperCase())+'</b> à tes amis : ils ouvrent le jeu, entrent leur nom et ce code. Jusqu’à '+MAXP+' joueurs.</p>';
       if (meIdx<0 && !S.host) h += '<p class="note">Connexion à la partie…</p>';
     }
     if (S.host) h += '<p class="note">'+(S.connected?'✓ Salle ouverte. ':'Salle en cours d’ouverture… ')+'Garde Cordée ouvert à l’écran pendant que tes amis arrivent. Si tu passes sur WhatsApp pour envoyer le lien, reviens ensuite ici : la salle se reconnecte toute seule.</p>';
-    if (S.host || S.mode==='local') h += '<div class="row"><button class="primary" id="start"'+(st.pl.length<1?' disabled':'')+'>Lancer la partie</button></div>';
+    if (S.mode==='async'){
+      h += '<p class="note">Envoie le lien d’invitation (bouton en haut) ou le code <b style="font-family:var(--mono);letter-spacing:.15em">'+esc(S.code.toUpperCase())+'</b>. Chacun rejoint quand il veut. Quand tout le monde est là, n’importe quel joueur lance la partie.</p>';
+      if (meIdx>=0) h += '<div class="row"><button class="primary" id="start"'+(st.pl.length<2?' disabled':'')+'>Lancer la partie</button></div>'+(st.pl.length<2?'<p class="note">Il faut au moins 2 joueurs.</p>':'');
+      else h += st.pl.length>=MAXP ? '<p class="warn">La partie est complète.</p>' : '<div class="row"><button class="primary" id="ajoin">Rejoindre en tant que '+esc(S.nick||'?')+'</button></div>';
+    }
+    else if (S.host || S.mode==='local') h += '<div class="row"><button class="primary" id="start"'+(st.pl.length<1?' disabled':'')+'>Lancer la partie</button></div>';
     else h += '<p class="status">En attente du lancement par l’hôte.</p>';
   } else if (st.ph==='play'){
     const cur = st.pl[st.t];
     if (S.mode==='online' && meIdx<0 && !S.host) h += '<p class="note">La partie a déjà commencé : tu regardes. Pour reprendre ta place après un rechargement, utilise le même nom.</p>';
+    if (S.mode==='async' && meIdx<0) h += '<div><p class="note">La partie a déjà commencé. Tu joues déjà dedans depuis un autre appareil ? Choisis ton nom pour reprendre ta place ici :</p><div class="row">'+st.pl.map((p,i)=>'<button class="small" data-claim="'+i+'">'+esc(p.n)+'</button>').join('')+'</div></div>';
     let status;
     if (st.sp==='bust') status = '<p class="status bust">'+esc(cur.n)+' dévisse !</p>';
-    else status = '<p class="status">'+(mine && S.mode==='online' ? 'À toi de grimper.' : 'Au tour de '+esc(cur.n)+'.')+'</p>';
+    else status = '<p class="status">'+(mine && S.mode!=='local' ? 'À toi de grimper.' : 'Au tour de '+esc(cur.n)+'.')+(S.mode==='async' && !mine ? ' <span class="note">Tu recevras une notification quand ce sera ton tour.</span>' : '')+'</p>';
     h += '<div style="display:flex;flex-direction:column;gap:12px;border-left:4px solid var(--p'+cur.c+');padding-left:12px">'+status;
     const roll = !!st.d && (st.sp==='choose'||st.sp==='bust') && S.rollAnim !== st.s;
     h += '<div class="dice">'+[0,1,2,3].map(i=>dieHtml(st.d&&st.d[i], roll)).join('')+'</div>';
@@ -395,12 +422,13 @@ function renderGame(){
   } else if (st.ph==='end'){
     const w = st.pl[st.w];
     h += '<div style="border-left:4px solid var(--p'+w.c+');padding-left:12px"><div class="label">Victoire</div><div class="big">'+esc(w.n)+'</div><p class="note">Trois drapeaux plantés.</p></div>';
-    if (S.host || S.mode==='local') h += '<div class="row"><button class="primary" id="again">Rejouer avec la même cordée</button></div>';
+    if (S.host || S.mode==='local' || (S.mode==='async' && meIdx>=0)) h += '<div class="row"><button class="primary" id="again">Rejouer avec la même cordée</button></div>';
   }
   if (st.lg.length) h += '<div><div class="label">Carnet de course</div><ul class="log" style="margin-top:6px">'+st.lg.map(m=>'<li>'+esc(m)+'</li>').join('')+'</ul></div>';
   if (S.mode==='online' && S.host && !S.connected) h += '<p class="warn">Salle hors ligne, reconnexion en cours… Garde Cordée ouvert à l’écran.</p>';
   if (S.mode==='online' && !S.host && S.hostGone && !S.lastSt) h += '<p class="warn">Connexion avec l’hôte perdue, nouvelle tentative…</p>';
-  if (S.err && S.mode==='online') h += '<p class="warn">'+esc(S.err)+'</p>';
+  if (S.err && (S.mode==='online' || S.mode==='async')) h += '<p class="warn">'+esc(S.err)+'</p>';
+  if (S.mode==='async') h += notifHtml(meIdx>=0 ? st.pl[meIdx] : null);
   if (S.mode==='online' && !S.host && S.hostGone && S.lastSt) h += '<p class="warn">L’hôte a quitté la partie.</p><div class="row"><button id="takeover2">Reprendre la partie comme hôte</button></div>';
   panel.innerHTML = h;
 
@@ -412,6 +440,9 @@ function renderGame(){
   on('skip', () => doAct('skip'));
   on('again', () => doAct('again'));
   on('takeover2', () => startHost(S.code, clone(S.lastSt), false));
+  on('ajoin', asyncJoinSeat);
+  panel.querySelectorAll('[data-claim]').forEach(b => b.onclick = () => asyncClaim(+b.dataset.claim));
+  if (S.mode==='async') bindNotif();
   on('addp', () => { const v=$('addn').value; if (addPlayer(S.st, 'local-'+Date.now()+Math.random(), v, ()=>true)) { render(); $('addn') && $('addn').focus(); } });
   if ($('addn')) $('addn').addEventListener('keydown', e => { if (e.key==='Enter') $('addp').click(); });
   panel.querySelectorAll('[data-opt]').forEach(b => {
@@ -448,12 +479,22 @@ function afterChange(){
   if (S.mode==='online' && S.host) publish();
   render();
   clearTimeout(bustTimer);
-  if ((S.host || S.mode==='local') && S.st && S.st.sp==='bust'){
+  if ((S.host || S.mode==='local' || (S.mode==='async' && isMyTurn(S.st))) && S.st && S.st.sp==='bust'){
     const s = S.st.s;
-    bustTimer = setTimeout(()=>{ if (S.st && S.st.s===s && S.st.sp==='bust'){ act(S.st,'pass'); S.st.s++; afterChange(); } }, 3500);
+    bustTimer = setTimeout(()=>{ if (S.st && S.st.s===s && S.st.sp==='bust'){ if (S.mode==='async'){ doAct('pass'); return; } act(S.st,'pass'); S.st.s++; afterChange(); } }, 3500);
   }
 }
 function doAct(a, o){
+  if (S.mode==='async'){
+    const st = S.st; if (!st) return;
+    const meIdx = st.pl.findIndex(p=>p.p===S.myPeer);
+    if (meIdx<0) return;
+    if (a!=='start' && a!=='again' && !isMyTurn(st)) return;
+    if (a==='start' && st.pl.length<2) return;
+    const before = {ph:st.ph, t:st.t};
+    if (act(st, a, o)) asyncCommit(before);
+    return;
+  }
   if (S.mode==='local' || S.host){
     if (act(S.st, a, o)){ S.st.s++; afterChange(); }
     return;
@@ -632,6 +673,7 @@ setInterval(() => {
 
 function leave(){
   clearTimeout(bustTimer);
+  if (S.mode==='async'){ S.mode='home'; S.st=null; S.code=null; S.err=''; S.notFound=false; setHash(null); render(); asyncRefreshList(); return; }
   if (S.mode==='online' && S.host && S.code) store.set('cordee:game:'+S.code, {st:S.st, wasHost:true});
   destroyNet();
   S.mode='home'; S.host=false; S.st=null; S.code=null; S.err=''; S.triedResume=false;
@@ -639,18 +681,220 @@ function leave(){
   render();
 }
 
+// ---------- tour par tour ----------
+// Pas d'hôte : la partie est gardée sur le relais (message « retenu ») et sur l'appareil de chaque joueur.
+// Le joueur dont c'est le tour joue sur son appareil et publie le nouvel état. Si le relais a perdu la partie,
+// le premier joueur qui revient la republie depuis sa copie locale.
+// Notifications : via ntfy.sh (gratuit, sans compte). Chaque appareil a son propre canal secret.
+const ATOPIC = code => 'cordee-jeu/v2/tpt/'+code;
+const NTFY = window.CORDEE_NTFY || 'https://ntfy.sh';
+const ANET = { client:null, broker:0, failTimer:null, foundTimer:null, subs:new Set() };
+function randStr(n, A){ A = A || 'abcdefghjkmnpqrstuvwxyz23456789'; let s=''; const r = new Uint32Array(n); try{ crypto.getRandomValues(r); }catch(e){ for(let i=0;i<n;i++) r[i]=Math.random()*1e9; } for (let i=0;i<n;i++) s += A[r[i]%A.length]; return s; }
+function randCode6(){ return randStr(6); }
+function myNtfy(){ let t = store.get('cordee:nt'); if (!t){ t = 'cordee-'+randStr(16,'abcdefghijklmnopqrstuvwxyz0123456789'); store.set('cordee:nt', t); } return t; }
+function asyncGames(){ const g = store.get('cordee:tpt'); return g && typeof g==='object' ? g : {}; }
+function saveAsync(code, patch){ const g = asyncGames(); g[code] = Object.assign(g[code]||{}, patch); store.set('cordee:tpt', g); }
+function dropAsync(code){ const g = asyncGames(); delete g[code]; store.set('cordee:tpt', g); }
+function newer(a, b){ if (!b) return true; if (!a) return false; return a.s > b.s || (a.s===b.s && (a.ts||0) > (b.ts||0)); }
+function validSt(st){ return st && typeof st==='object' && Array.isArray(st.pl) && typeof st.s==='number' && st.pl.length<=MAXP; }
+
+function asyncClient(){
+  if (ANET.client) return ANET.client;
+  const i = ANET.broker;
+  const c = mqtt.connect(BROKERS[i], { clientId:'cordee_a_'+randStr(10), clean:true, keepalive:30, reconnectPeriod:2500, connectTimeout:8000 });
+  ANET.client = c;
+  ANET.failTimer = setTimeout(()=>{ if (ANET.client===c && !c.connected){ try{ c.end(true); }catch(e){} ANET.client=null; ANET.broker=(i+1)%BROKERS.length; asyncClient(); } }, 9000);
+  c.on('connect', () => {
+    if (ANET.client!==c) return; clearTimeout(ANET.failTimer);
+    S.connected = true; if (S.mode==='async') S.err='';
+    ANET.subs.forEach(code => c.subscribe(ATOPIC(code), {qos:1}));
+    if (S.mode==='async' && S.code) asyncLookFor(S.code);
+    render();
+  });
+  c.on('close', () => { if (ANET.client===c && S.connected){ S.connected=false; if (S.mode==='async') render(); } });
+  c.on('message', (topic, buf) => {
+    if (ANET.client!==c) return;
+    const code = topic.split('/').pop();
+    let d; try{ d = JSON.parse(buf.toString()); }catch(e){ return; }
+    if (d && validSt(d.st)) asyncIncoming(code, d.st);
+  });
+  return c;
+}
+function asyncSubscribe(code){
+  ANET.subs.add(code);
+  const c = asyncClient();
+  if (c.connected) c.subscribe(ATOPIC(code), {qos:1});
+}
+function asyncPublish(code, st){
+  const c = ANET.client;
+  if (!c || !c.connected) return false;
+  try{ c.publish(ATOPIC(code), JSON.stringify({st}), {qos:1, retain:true}); return true; }catch(e){ return false; }
+}
+// Le relais a-t-il la partie ? Sinon on la republie depuis la copie locale.
+function asyncLookFor(code){
+  clearTimeout(ANET.foundTimer);
+  ANET.got = false;
+  ANET.foundTimer = setTimeout(() => {
+    if (S.mode!=='async' || S.code!==code || ANET.got) return;
+    const g = asyncGames()[code];
+    if (g && g.st){ asyncPublish(code, g.st); if (!S.st){ S.st = g.st; render(); } }
+    else if (S.creating){ S.creating=false; const st = newState(); st.tpt = 1; st.ts = Date.now(); seatMe(st); S.st = st; saveAsync(code, {st, pid:S.myPeer}); asyncPublish(code, st); render(); }
+    else { S.notFound = true; render(); }
+  }, 4000);
+}
+function asyncIncoming(code, st){
+  const g = asyncGames()[code];
+  if (S.mode==='async' && S.code===code) ANET.got = true;
+  const local = (S.mode==='async' && S.code===code && S.st) ? S.st : (g && g.st);
+  if (g || (S.mode==='async' && S.code===code)){
+    if (newer(st, local)){
+      if (g || (S.mode==='async' && S.code===code)) saveAsync(code, {st});
+      if (S.mode==='async' && S.code===code){
+        const wasSeated = !!(local && local.pl.some(p=>p.p===S.myPeer));
+        S.st = st; S.notFound=false; S.pending=false; render();
+        if (st.sp==='bust' && isMyTurn(st)) afterChange();
+        // arrivé par le lien d'invitation, ou inscription écrasée par celle d'un autre joueur au même instant
+        if (st.ph==='lobby' && !st.pl.some(p=>p.p===S.myPeer) && S.nick && (wasSeated || !local)) asyncJoinSeat();
+      }
+      else if (S.mode==='home') render();
+    } else if (newer(local, st)){
+      asyncPublish(code, local); // le relais avait une version plus ancienne
+    }
+  }
+}
+function seatMe(st){
+  if (st.pl.some(p=>p.p===S.myPeer)) return true;
+  const n = st.pl.length;
+  if (!addPlayer(st, S.myPeer, S.nick, () => true)) return false;
+  if (st.pl.length===n) return st.pl.some(p=>p.p===S.myPeer);
+  st.pl[st.pl.length-1].nt = myNtfy();
+  return true;
+}
+function openAsync(code, create){
+  destroyNet();
+  clearTimeout(bustTimer);
+  const g = asyncGames()[code];
+  S.mode='async'; S.code=code; S.host=false; S.err=''; S.notFound=false; S.pending=false; S.creating=!!create;
+  S.myPeer = (g && g.pid) || ('j'+randStr(10));
+  S.st = (g && g.st) || null;
+  if (create) saveAsync(code, {pid:S.myPeer});
+  setHash(code);
+  render();
+  asyncSubscribe(code);
+  if (ANET.client && ANET.client.connected) asyncLookFor(code);
+  // Rejoindre automatiquement si on arrive par le lien d'invitation
+  if (S.st && S.st.ph==='lobby' && !S.st.pl.some(p=>p.p===S.myPeer) && S.nick) asyncJoinSeat();
+}
+function asyncJoinSeat(){
+  const st = S.st; if (!st || st.ph!=='lobby') return;
+  if (!S.nick){ S.err='Choisis d’abord un nom sur l’accueil.'; render(); return; }
+  if (seatMe(st)) asyncCommit({ph:st.ph, t:st.t});
+}
+function asyncClaim(i){
+  const st = S.st; if (!st || !st.pl[i]) return;
+  S.myPeer = st.pl[i].p;
+  st.pl[i].nt = myNtfy(); // les notifications arrivent désormais sur cet appareil
+  saveAsync(S.code, {pid:S.myPeer});
+  asyncCommit({ph:st.ph, t:st.t});
+}
+function asyncCommit(before){
+  const st = S.st;
+  st.s++; st.ts = Date.now();
+  saveAsync(S.code, {st, pid:S.myPeer});
+  if (!asyncPublish(S.code, st)) S.err = 'Pas de connexion au relais : ton coup est gardé sur ce téléphone et sera envoyé dès que possible.';
+  afterChange();
+  // Notifications
+  const link = location.origin + location.pathname + '#' + S.code;
+  const me = st.pl.find(p=>p.p===S.myPeer);
+  if (st.ph==='play' && (before.ph!=='play' || before.t!==st.t)){
+    const nx = st.pl[st.t];
+    if (nx && nx.p!==S.myPeer) ntfySend(nx.nt, 'À toi de jouer à Cordée', (me?me.n:'Quelqu’un')+' a fini son tour. C’est à toi, '+nx.n+' !', link);
+  } else if (st.ph==='end' && before.ph==='play'){
+    const w = st.pl[st.w];
+    st.pl.forEach(p => { if (p.p!==S.myPeer) ntfySend(p.nt, 'Cordée : partie terminée', w.n+' a planté son troisième drapeau et gagne la partie.', link); });
+  }
+}
+function ntfySend(topic, title, message, click){
+  if (!topic || typeof topic!=='string' || !/^cordee-[a-z0-9]{8,40}$/.test(topic)) return Promise.resolve(false);
+  return fetch(NTFY, { method:'POST', body: JSON.stringify({ topic, title, message, click, tags:['mountain'] }) })
+    .then(r => r.ok).catch(() => false);
+}
+// Envoie les coups gardés hors ligne quand la connexion revient
+function asyncRevive(){
+  if (typeof mqtt==='undefined') return;
+  const c = ANET.client;
+  if (c && !c.connected){ try{ c.reconnect(); }catch(e){} return; }
+  if (S.mode==='async' && S.code){ asyncSubscribe(S.code); asyncLookFor(S.code); }
+  else asyncRefreshList();
+}
+function asyncRefreshList(){
+  const codes = Object.keys(asyncGames());
+  if (!codes.length || typeof mqtt==='undefined') return;
+  codes.forEach(asyncSubscribe);
+}
+function asyncStatus(g){
+  const st = g.st; if (!st) return {t:'En attente', me:false};
+  const meIdx = st.pl.findIndex(p=>p.p===g.pid);
+  if (st.ph==='lobby') return {t:'En attente des joueurs ('+st.pl.length+')', me:false};
+  if (st.ph==='end') return {t:(st.w===meIdx?'Tu as gagné':(st.pl[st.w]?esc(st.pl[st.w].n)+' a gagné':'Terminée')), me:false};
+  if (st.t===meIdx) return {t:'À toi de jouer', me:true};
+  return {t:'Au tour de '+esc(st.pl[st.t] ? st.pl[st.t].n : '?'), me:false};
+}
+function asyncListHtml(){
+  const g = asyncGames(); const codes = Object.keys(g);
+  if (!codes.length) return '';
+  codes.sort((a,b)=>((g[b].st&&g[b].st.ts)||0)-((g[a].st&&g[a].st.ts)||0));
+  let h = '<div><div class="label">Mes parties tour par tour</div><ul class="players" style="margin-top:8px">';
+  for (const code of codes){
+    const st = g[code].st, s = asyncStatus(g[code]);
+    const names = st ? st.pl.map(p=>esc(p.n)).join(', ') : '';
+    h += '<li style="grid-template-columns:minmax(0,1fr) auto auto"><span class="pname">'+(s.me?'<b style="color:var(--accent)">● '+s.t+'</b>':s.t)+'<br><small>'+esc(code.toUpperCase())+(names?' · '+names:'')+'</small></span><button class="small'+(s.me?' primary':'')+'" data-open="'+esc(code)+'">Ouvrir</button><button class="small" data-drop="'+esc(code)+'" aria-label="Retirer de la liste">✕</button></li>';
+  }
+  return h + '</ul></div>';
+}
+function bindAsyncList(){
+  document.querySelectorAll('[data-open]').forEach(b => b.onclick = async () => { if (await ensureMqtt()) openAsync(b.dataset.open, false); });
+  document.querySelectorAll('[data-drop]').forEach(b => b.onclick = () => {
+    if (b.dataset.sure){ dropAsync(b.dataset.drop); render(); return; }
+    b.dataset.sure = '1'; b.textContent = 'Retirer ?';
+  });
+}
+function notifHtml(me){
+  if (!me) return '';
+  const t = myNtfy();
+  const on = me.nt === t;
+  let h = '<details class="notif"'+(store.get('cordee:ntok')?'':' open')+'><summary class="label">Notifications sur ce téléphone</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">';
+  h += '<p class="note">Pour être prévenu quand c’est ton tour, installe l’appli gratuite <b>ntfy</b> (sans compte) et abonne-toi à ton canal. À faire une seule fois, ça marche pour toutes tes parties.</p>';
+  h += '<ol class="rules"><li>Installe ntfy : <a href="https://apps.apple.com/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone</a> · <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android</a></li>'+
+       '<li>Dans ntfy, touche <b>+</b> et colle ce nom de canal (serveur ntfy.sh par défaut) :<div class="row" style="margin-top:6px"><code class="chip" style="user-select:all">'+esc(t)+'</code><button class="small" id="ntcopy">Copier</button></div></li>'+
+       '<li><button class="small" id="nttest">M’envoyer une notification de test</button> <span id="ntres" class="note"></span></li></ol>';
+  if (!on) h += '<p class="warn">Les notifications de ce joueur partent vers un autre appareil.</p><div class="row"><button class="small" id="nthere">Recevoir les notifications ici</button></div>';
+  h += '<p class="note">Ton canal est secret : ne le partage pas.</p></div></details>';
+  return h;
+}
+function bindNotif(){
+  const t = myNtfy();
+  const c = $('ntcopy'); if (c) c.onclick = () => { try{ navigator.clipboard.writeText(t).then(()=>{c.textContent='Copié';}, ()=>{}); }catch(e){} };
+  const x = $('nttest'); if (x) x.onclick = () => { $('ntres').textContent = 'Envoi…';
+    ntfySend(t, 'Cordée', 'Les notifications fonctionnent. Tu seras prévenu quand ce sera ton tour.', location.origin+location.pathname+'#'+S.code)
+      .then(ok => { $('ntres').textContent = ok ? 'Envoyée. Tu l’as reçue ? Alors c’est réglé.' : 'Échec de l’envoi. Vérifie ta connexion.'; if (ok) store.set('cordee:ntok', 1); }); };
+  const hh = $('nthere'); if (hh) hh.onclick = () => { const st=S.st, i=st.pl.findIndex(p=>p.p===S.myPeer); if (i>=0){ st.pl[i].nt = t; asyncCommit({ph:st.ph, t:st.t}); } };
+}
+
 // ---------- démarrage ----------
 render();
 {
   const code = (location.hash||'').slice(1).toLowerCase();
   if (/^[a-z0-9]{4}$/.test(code) && S.nick) ensureMqtt().then(ok => { if (ok && S.mode==='home') joinOnline(code); });
+  else if (/^[a-z0-9]{6}$/.test(code) && (S.nick || asyncGames()[code])) ensureMqtt().then(ok => { if (ok && S.mode==='home') openAsync(code, false); });
+  else if (Object.keys(asyncGames()).length) ensureMqtt().then(ok => { if (ok && S.mode==='home') asyncRefreshList(); });
 }
 // Charge la bibliothèque du relais si elle manque (cache périmé, réseau capricieux) : copie locale, puis CDN.
 function loadScript(src){ return new Promise(res => { const el=document.createElement('script'); el.src=src; el.onload=()=>res(true); el.onerror=()=>res(false); document.head.appendChild(el); setTimeout(()=>res(false), 12000); }); }
 async function ensureMqtt(){
   if (typeof mqtt !== 'undefined') return true;
   S.busy = 'Chargement du module en ligne…'; S.err=''; render();
-  const srcs = ['mqtt.min.js?v=6&r='+Date.now(), 'https://unpkg.com/mqtt@5.16.1/dist/mqtt.min.js', 'https://cdn.jsdelivr.net/npm/mqtt@5.16.1/dist/mqtt.min.js'];
+  const srcs = ['mqtt.min.js?v=7&r='+Date.now(), 'https://unpkg.com/mqtt@5.16.1/dist/mqtt.min.js', 'https://cdn.jsdelivr.net/npm/mqtt@5.16.1/dist/mqtt.min.js'];
   for (const src of srcs){ if (await loadScript(src) && typeof mqtt !== 'undefined') break; }
   S.busy = '';
   if (typeof mqtt === 'undefined'){
@@ -663,6 +907,7 @@ function joinOnline(code){ destroyNet(); enterRoom(code); useBroker(0); }
 
 // Réveil : un téléphone met le jeu en pause quand on change d'appli ; on se reconnecte au retour.
 function revive(){
+  if (S.mode==='async' || S.mode==='home'){ asyncRevive(); return; }
   if (S.mode!=='online' || !S.code) return;
   const c = NET.client;
   if (!c){ useBroker(NET.broker||0); return; }
